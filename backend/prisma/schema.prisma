@@ -1,0 +1,250 @@
+// ═══════════════════════════════════════════════════════════════
+// CREATORPULSE — Database Schema
+// PostgreSQL + Prisma ORM
+// ═══════════════════════════════════════════════════════════════
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+// ─── AUTH ─────────────────────────────────────────────────────
+model User {
+  id        String   @id @default(cuid())
+  email     String   @unique
+  password  String
+  name      String
+  role      Role     @default(MANAGER)
+  avatarUrl String?
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  // Relations
+  network   Network? @relation("NetworkOwner")
+  sessions  Session[]
+  auditLogs AuditLog[]
+
+  @@map("users")
+}
+
+model Session {
+  id        String   @id @default(cuid())
+  token     String   @unique
+  userId    String
+  expiresAt DateTime
+  createdAt DateTime @default(now())
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([token])
+  @@index([userId])
+  @@map("sessions")
+}
+
+enum Role {
+  ADMIN
+  MANAGER
+  VIEWER
+}
+
+// ─── NETWORK (MCN) ───────────────────────────────────────────
+model Network {
+  id        String   @id @default(cuid())
+  name      String
+  slug      String   @unique
+  ownerId   String   @unique
+  logoUrl   String?
+  timezone  String   @default("Europe/Paris")
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  // Relations
+  owner    User      @relation("NetworkOwner", fields: [ownerId], references: [id])
+  creators Creator[]
+  schedules ScheduleEntry[]
+  conflicts Conflict[]
+
+  @@map("networks")
+}
+
+// ─── CREATOR (YouTuber) ──────────────────────────────────────
+model Creator {
+  id          String   @id @default(cuid())
+  networkId   String
+  name        String
+  channelId   String?  @unique  // YouTube channel ID
+  channelUrl  String?
+  avatar      String   @default("🎬")
+  niche       String
+  color       String   @default("#00E5CC")
+  
+  // Metrics (synced from YouTube API or manual)
+  subscribers   Int      @default(0)
+  avgViews      Int      @default(0)
+  cpm           Float    @default(0)
+  ctr           Float    @default(0)
+  retentionRate Float    @default(0)
+  
+  // Scheduling preferences
+  peakHours     Int[]    @default([])   // e.g. [17, 18, 19]
+  peakDays      Int[]    @default([])   // 0=Mon, 6=Sun
+  longFormFreq  Int      @default(2)    // per week
+  shortsFreq    Int      @default(2)    // per week
+  
+  // Audience demographics (JSON)
+  audienceGeo   Json     @default("{}")  // { "FR": 45, "US": 25, ... }
+  audienceAge   Json     @default("{}")
+  
+  // Status
+  isBoosted   Boolean  @default(false)
+  isActive    Boolean  @default(true)
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  // Relations
+  network   Network         @relation(fields: [networkId], references: [id], onDelete: Cascade)
+  videos    ScheduleEntry[]
+  metricsHistory MetricsSnapshot[]
+
+  @@index([networkId])
+  @@index([niche])
+  @@map("creators")
+}
+
+// ─── SCHEDULE ────────────────────────────────────────────────
+model ScheduleEntry {
+  id          String       @id @default(cuid())
+  networkId   String
+  creatorId   String
+  
+  title       String
+  type        VideoType    @default(LONG_FORM)
+  status      VideoStatus  @default(PLANNED)
+  
+  // Scheduling
+  publishDate DateTime
+  publishHour Int          // 0-23
+  
+  // Estimates
+  estimatedViews   Int    @default(0)
+  estimatedRevenue Float  @default(0)
+  
+  // Actuals (post-publish)
+  actualViews      Int?
+  actualRevenue    Float?
+  actualCtr        Float?
+  actualRetention  Float?
+  
+  // Optimization metadata
+  slotScore        Float  @default(0)   // 0-100
+  wasAutoOptimized Boolean @default(false)
+  originalHour     Int?   // before optimization
+  
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  // Relations
+  network  Network  @relation(fields: [networkId], references: [id], onDelete: Cascade)
+  creator  Creator  @relation(fields: [creatorId], references: [id], onDelete: Cascade)
+
+  @@index([networkId, publishDate])
+  @@index([creatorId, publishDate])
+  @@index([publishDate, publishHour])
+  @@map("schedule_entries")
+}
+
+enum VideoType {
+  LONG_FORM
+  SHORT
+  LIVE
+  PREMIERE
+}
+
+enum VideoStatus {
+  IDEA
+  PLANNED
+  IN_PRODUCTION
+  READY
+  SCHEDULED
+  PUBLISHED
+  ARCHIVED
+}
+
+// ─── CONFLICTS ───────────────────────────────────────────────
+model Conflict {
+  id          String         @id @default(cuid())
+  networkId   String
+  
+  entry1Id    String
+  entry2Id    String
+  creator1Id  String
+  creator2Id  String
+  
+  date        DateTime
+  hourGap     Int
+  overlapScore Float         // 0-1
+  severity    ConflictSeverity
+  
+  lostViews   Int            @default(0)
+  lostRevenue Float          @default(0)
+  
+  resolvedAt  DateTime?
+  resolution  String?        // "auto_shifted" | "manual" | "dismissed"
+  
+  createdAt   DateTime       @default(now())
+
+  network Network @relation(fields: [networkId], references: [id], onDelete: Cascade)
+
+  @@index([networkId, date])
+  @@index([severity])
+  @@map("conflicts")
+}
+
+enum ConflictSeverity {
+  LOW
+  MEDIUM
+  HIGH
+  CRITICAL
+}
+
+// ─── METRICS HISTORY ─────────────────────────────────────────
+model MetricsSnapshot {
+  id         String   @id @default(cuid())
+  creatorId  String
+  
+  date       DateTime
+  subscribers Int
+  avgViews   Int
+  cpm        Float
+  ctr        Float
+  retention  Float
+  revenue    Float
+  
+  createdAt  DateTime @default(now())
+
+  creator Creator @relation(fields: [creatorId], references: [id], onDelete: Cascade)
+
+  @@index([creatorId, date])
+  @@map("metrics_snapshots")
+}
+
+// ─── AUDIT LOG ───────────────────────────────────────────────
+model AuditLog {
+  id        String   @id @default(cuid())
+  userId    String
+  action    String   // "schedule.create", "conflict.resolve", etc.
+  entity    String   // "schedule_entry", "creator", etc.
+  entityId  String?
+  metadata  Json     @default("{}")
+  createdAt DateTime @default(now())
+
+  user User @relation(fields: [userId], references: [id])
+
+  @@index([userId, createdAt])
+  @@index([entity, entityId])
+  @@map("audit_logs")
+}

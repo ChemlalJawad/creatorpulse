@@ -1,0 +1,83 @@
+version: '3.9'
+
+services:
+  # ═══════════════════════════════════════════
+  # DATABASE — PostgreSQL 16
+  # ═══════════════════════════════════════════
+  postgres:
+    image: postgres:16-alpine
+    container_name: cp-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: creatorpulse
+      POSTGRES_USER: cpuser
+      POSTGRES_PASSWORD: ${DB_PASSWORD:-cpSecure2026!}
+    ports:
+      - "5432:5432"
+    volumes:
+      - pg_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U cpuser -d creatorpulse"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+
+  # ═══════════════════════════════════════════
+  # CACHE — Redis 7
+  # ═══════════════════════════════════════════
+  redis:
+    image: redis:7-alpine
+    container_name: cp-redis
+    restart: unless-stopped
+    ports:
+      - "6379:6379"
+    command: redis-server --maxmemory 128mb --maxmemory-policy allkeys-lru
+    volumes:
+      - redis_data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 5
+
+  # ═══════════════════════════════════════════
+  # BACKEND — Fastify + Prisma
+  # ═══════════════════════════════════════════
+  backend:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    container_name: cp-backend
+    restart: unless-stopped
+    ports:
+      - "3001:3001"
+    environment:
+      NODE_ENV: production
+      PORT: 3001
+      DATABASE_URL: postgresql://cpuser:${DB_PASSWORD:-cpSecure2026!}@postgres:5432/creatorpulse
+      REDIS_URL: redis://redis:6379
+      JWT_SECRET: ${JWT_SECRET:-change-me-in-production-2026}
+      CORS_ORIGIN: http://localhost:5173
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+
+  # ═══════════════════════════════════════════
+  # FRONTEND — Vite + React
+  # ═══════════════════════════════════════════
+  frontend:
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile
+    container_name: cp-frontend
+    restart: unless-stopped
+    ports:
+      - "5173:80"
+    depends_on:
+      - backend
+
+volumes:
+  pg_data:
+  redis_data:
